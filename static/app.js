@@ -125,14 +125,14 @@ function walletWithdrawalControl(w) {
  const waitingBalance=completed&&(!(Number(w.checked)>Number(active.updated))||!!w.error);
  const hasBalance=w.balance!=null&&BigInt(w.balance)>0n;
  const locked=active&&!completed&&!failed;
- const gasReserved=w.usdt_balance!=null&&BigInt(w.usdt_balance)>0n;
+ // The server checks fresh USDT/USD and both on-chain balances during preview.
  if(!active&&!confirming&&!(w.balance!=null&&BigInt(w.balance)>0n))return '';
  let label='';
  if(confirming)label='Запускаем вывод…';
  else if(completed)label=waitingBalance?'✓ Выведено · баланс обновляется…':hasBalance?'✓ Последний вывод завершён':'✓ Выведено';
  else if(failed)label='Перевод отклонён — см. «Журнал операций»';
  else if(active)label=active.state==='blocked'?'Вывод приостановлен — см. «Журнал операций»':active.state==='pending2'?'Вывод в процессе · 2/2: на биржу':active.legs===1?'Вывод в процессе · на биржу':'Вывод в процессе · 1/2: на аккаунт 2';
- return `<small class="wallet-withdraw-line"><button class="quiet wallet-withdraw" data-withdraw="${w.id}" ${withdrawalBusy||locked||confirming||waitingBalance||!hasBalance||gasReserved?'disabled':''} title="${gasReserved?'Сначала выведите USDT: BNB нужен для газа':'Вывести BNB'}">Вывести BNB</button>${label?`<span class="wallet-withdraw-status" role="status">${escapeHtml(label)}</span>`:''}</small>`;
+ return `<small class="wallet-withdraw-line"><button class="quiet wallet-withdraw" data-withdraw="${w.id}" ${withdrawalBusy||locked||confirming||waitingBalance||!hasBalance?'disabled':''} title="Вывести BNB · при расчёте проверим, нужен ли газ для USDT">Вывести BNB</button>${label?`<span class="wallet-withdraw-status" role="status">${escapeHtml(label)}</span>`:''}</small>`;
 }
 function renderWallets() {
  const wallets = walletRows.filter(matchesBalanceFilter).filter(matchesWalletSearch).sort(compareWallets);

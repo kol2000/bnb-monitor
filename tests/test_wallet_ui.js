@@ -22,6 +22,11 @@ console.log('Wallet search, filters and freshness: OK');
 vm.runInContext('let activeWithdrawals=[],confirmingWallet=null,withdrawalBusy=false;\n'+source.slice(source.indexOf('function walletWithdrawalControl'),source.indexOf('function renderWallets')),context);
 const row={id:1,address:'0xabc',balance:'1'};
 assert(!context.walletWithdrawalControl(row).includes('Вывод в процессе'));
+// A cached token amount cannot decide the USD threshold. Only preview can.
+for(const usdt_balance of ['1','9999999999999999','10000000000000000','1000000000000000000']){
+ assert(!context.walletWithdrawalControl({...row,usdt_balance}).includes('disabled'));
+}
+assert(!context.walletWithdrawalControl({...row,balance:'0',usdt_balance:'1'}).includes('data-withdraw'));
 vm.runInContext("activeWithdrawals=[{wallet_id:1,source:'0xabc',middle:'0xdef',legs:2,state:'pending1'}]",context);
 assert(context.walletWithdrawalControl({...row,balance:'0'}).includes('1/2: на аккаунт 2'));
 assert(context.walletWithdrawalControl(row).includes('disabled'));
