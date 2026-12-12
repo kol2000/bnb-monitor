@@ -3,6 +3,9 @@
 Both exact transactions are signed and journalled BEFORE the first broadcast.
 Retries rebroadcast identical bytes, never allocate a replacement nonce.
 """
+from datetime import datetime
+from decimal import Decimal
+from urllib.request import Request, urlopen
 import json
 import re
 import secrets
@@ -167,6 +170,34 @@ def node(url):
     return call
 
 
+def usdt_usd():
+    """Fetch a public last trade without sending any wallet information."""
+    req = Request('https://api.exchange.coinbase.com/products/USDT-USD/ticker',
+                  headers={'User-Agent': 'BNB-Monitor/1.2', 'Cache-Control': 'no-cache'})
+    try:
+        with urlopen(req, timeout=5) as response:
+            quote = json.loads(response.read(8192), parse_float=Decimal)
+        price = Decimal(str(quote['price']))
+        stamp = datetime.fromisoformat(quote['time'].replace('Z', '+00:00'))
+        if stamp.tzinfo is None or not -30 <= time.time() - stamp.timestamp() <= 300:
+            raise ValueError
+        if not price.is_finite() or not 0 < price < 100:
+            raise ValueError
+        return price
+    except Exception:
+        raise ValueError('Нет свежего курса USDT/USD. Вывод BNB остановлен, повторите расчёт позже.') from None
+
+
+def check_usdt_gas(call, *addresses):
+    from swaps import token_balance
+    # Compare each 18-decimal balance independently, without rounding to cents.
+    largest = max(token_balance(call, address) for address in addresses)
+    if largest:
+        numerator, denominator = usdt_usd().as_integer_ratio()
+        if largest * numerator * 100 >= 10**18 * denominator:
+            raise ValueError('На маршруте есть USDT на $0.01 или больше. Сначала выведите USDT, чтобы сохранить BNB для газа.')
+
+
 def idle_account(call, address):
     if call('eth_getCode', [address, 'latest']) != '0x':
         raise ValueError('Вывод поддерживает только обычные адреса без кода контракта.')
@@ -188,10 +219,7 @@ def make_plan(cfg, source, middle, call, direct=False):
         raise ValueError('Первый, второй и биржевой адреса должны различаться.')
     if call('eth_getCode', [target, 'latest']) != '0x':
         raise ValueError('Биржевой адрес содержит код контракта. Такой вывод не поддерживается.')
-    from swaps import token_balance
-    # Keep gas with USDT instead of sweeping it away. Check live on-chain balances.
-    if token_balance(call, source) > 0 or (not direct and token_balance(call, middle) > 0):
-        raise ValueError('На маршруте есть USDT. Сначала выведите USDT, чтобы не забрать нужный для газа BNB.')
+    check_usdt_gas(call, source, *(() if direct else (middle,)))
     balance1, nonce1 = idle_account(call, source)
     balance2, nonce2 = (0, 0) if direct else idle_account(call, middle)
     gas_price = int(call('eth_gasPrice', []), 16)
@@ -444,9 +472,7 @@ def tick():
         if latest_nonce != nonce:
             raise ValueError('Nonce не совпадает с расчётом. Требуется проверка маршрута.')
         if not row[f'attempted{leg}']:
-            from swaps import token_balance
-            if token_balance(call, source) > 0:
-                raise ValueError('На аккаунте есть USDT. Вывод BNB приостановлен для сохранения газа.')
+            check_usdt_gas(call, source)
             balance, pending_nonce = idle_account(call, source)
             expected = int(plan['balance1']) if leg == 1 else int(plan['balance2']) + int(plan['value1'])
             if balance != expected or pending_nonce != nonce:

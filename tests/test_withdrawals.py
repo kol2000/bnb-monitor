@@ -78,6 +78,15 @@ class WithdrawTests(unittest.TestCase):
     def receipt(self, h, status=1):
         self.rpc.receipts[h] = {'transactionHash': h, 'blockNumber': '0x64', 'blockHash': '0x'+'ab'*32, 'status': hex(status)}
 
+    def test_dust_checked_again_before_broadcast(self):
+        from decimal import Decimal
+        with patch('swaps.token_balance',return_value=1) as balance, patch.object(wd,'usdt_usd',return_value=Decimal('1')):
+            row=self.ready()
+            balance.return_value=10**16
+            wd.tick()
+            self.assertEqual(self.row(row['id'])['state'],'blocked')
+            self.assertFalse(self.rpc.sent)
+
     def test_plan_values_and_no_send_before_confirmation(self):
         p = wd.preview(self.wid)
         self.assertEqual(p['source'], SOURCE)
