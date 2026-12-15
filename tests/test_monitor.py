@@ -54,6 +54,23 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(mod.settings()['rpc_success_delay'], 0.2)
 
+    def test_session_renews_after_sleep_and_expires_after_inactivity(self):
+        now = time.time()
+        day = 86400
+        with patch('time.time', return_value=now + 80 * day):
+            refreshed = self.client.get('/api/session')
+            self.assertTrue(refreshed.json['authenticated'])
+            self.assertEqual(refreshed.json['csrf'], self.csrf)
+            self.assertIn('Expires=', refreshed.headers['Set-Cookie'])
+        with patch('time.time', return_value=now + 100 * day):
+            self.assertTrue(self.client.get('/api/session').json['authenticated'])
+        with patch('time.time', return_value=now + 191 * day):
+            self.assertEqual(self.client.get('/api/state').status_code, 401)
+
+    def test_explicit_logout_clears_long_session(self):
+        self.assertEqual(self.post('logout', {}).status_code, 200)
+        self.assertEqual(self.client.get('/api/state').status_code, 401)
+
     def test_auth_and_csrf(self):
         other=mod.app.test_client()
         self.assertEqual(other.get('/api/state').status_code,401)

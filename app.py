@@ -276,7 +276,8 @@ PASSWORD_HASH = generate_password_hash(password)
 app.config.update(SECRET_KEY=secret, MAX_CONTENT_LENGTH=65536,
                   SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
                   SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE') == '1',
-                  PERMANENT_SESSION_LIFETIME=43200)
+                  PERMANENT_SESSION_LIFETIME=90 * 24 * 60 * 60,
+                  SESSION_REFRESH_EACH_REQUEST=True)
 attempts = defaultdict(deque)
 attempt_lock = threading.Lock()
 
