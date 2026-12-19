@@ -79,8 +79,7 @@ class WithdrawTests(unittest.TestCase):
         self.rpc.receipts[h] = {'transactionHash': h, 'blockNumber': '0x64', 'blockHash': '0x'+'ab'*32, 'status': hex(status)}
 
     def test_dust_checked_again_before_broadcast(self):
-        from decimal import Decimal
-        with patch('swaps.token_balance',return_value=1) as balance, patch.object(wd,'usdt_usd',return_value=Decimal('1')):
+        with patch('swaps.token_balance',return_value=1) as balance:
             row=self.ready()
             balance.return_value=10**16
             wd.tick()
