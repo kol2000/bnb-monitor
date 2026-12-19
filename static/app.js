@@ -125,7 +125,7 @@ function walletWithdrawalControl(w) {
  const waitingBalance=completed&&(!(Number(w.checked)>Number(active.updated))||!!w.error);
  const hasBalance=w.balance!=null&&BigInt(w.balance)>0n;
  const locked=active&&!completed&&!failed;
- // The server checks fresh USDT/USD and both on-chain balances during preview.
+ // The server checks the fixed 0.01 USDT threshold per address during preview.
  if(!active&&!confirming&&!(w.balance!=null&&BigInt(w.balance)>0n))return '';
  let label='';
  if(confirming)label='Запускаем вывод…';

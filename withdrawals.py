@@ -3,9 +3,6 @@
 Both exact transactions are signed and journalled BEFORE the first broadcast.
 Retries rebroadcast identical bytes, never allocate a replacement nonce.
 """
-from datetime import datetime
-from decimal import Decimal
-from urllib.request import Request, urlopen
 import json
 import re
 import secrets
@@ -170,32 +167,15 @@ def node(url):
     return call
 
 
-def usdt_usd():
-    """Fetch a public last trade without sending any wallet information."""
-    req = Request('https://api.exchange.coinbase.com/products/USDT-USD/ticker',
-                  headers={'User-Agent': 'BNB-Monitor/1.2', 'Cache-Control': 'no-cache'})
-    try:
-        with urlopen(req, timeout=5) as response:
-            quote = json.loads(response.read(8192), parse_float=Decimal)
-        price = Decimal(str(quote['price']))
-        stamp = datetime.fromisoformat(quote['time'].replace('Z', '+00:00'))
-        if stamp.tzinfo is None or not -30 <= time.time() - stamp.timestamp() <= 300:
-            raise ValueError
-        if not price.is_finite() or not 0 < price < 100:
-            raise ValueError
-        return price
-    except Exception:
-        raise ValueError('Нет свежего курса USDT/USD. Вывод BNB остановлен, повторите расчёт позже.') from None
+# BSC USDT uses 18 decimals. Compare raw units without rounding.
+USDT_GAS_THRESHOLD = 10**16  # 0.01 USDT
 
 
 def check_usdt_gas(call, *addresses):
     from swaps import token_balance
-    # Compare each 18-decimal balance independently, without rounding to cents.
     largest = max(token_balance(call, address) for address in addresses)
-    if largest:
-        numerator, denominator = usdt_usd().as_integer_ratio()
-        if largest * numerator * 100 >= 10**18 * denominator:
-            raise ValueError('На маршруте есть USDT на $0.01 или больше. Сначала выведите USDT, чтобы сохранить BNB для газа.')
+    if largest >= USDT_GAS_THRESHOLD:
+        raise ValueError('На маршруте есть 0.01 USDT или больше. Сначала выведите USDT, чтобы сохранить BNB для газа.')
 
 
 def idle_account(call, address):

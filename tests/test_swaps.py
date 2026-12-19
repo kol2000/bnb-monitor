@@ -172,25 +172,22 @@ class SwapTests(unittest.TestCase):
         self.node.balances[MIDDLE]=10**16;self.node.tokens[SOURCE]=10**18
         p=sw.preview(self.wid,'usdt',TARGET);plan=json.loads(self.row(p['id'])['plan'])
         self.assertEqual(plan['topup'],'0');self.assertEqual(len(plan['steps']),2)
-    def test_bnb_sweep_dust_per_address_at_live_price(self):
-        from decimal import Decimal
-        with patch.object(wd, 'usdt_usd', return_value=Decimal('1')) as quote:
-            self.node.tokens[SOURCE]=self.node.tokens[MIDDLE]=10**16-1
+    def test_bnb_sweep_fixed_threshold_per_address(self):
+        for amount in (0, 1, 10**16 - 1):
+            self.node.tokens[SOURCE] = self.node.tokens[MIDDLE] = amount
             wd.preview(self.wid)
-            for address in (SOURCE, MIDDLE):
-                self.node.tokens[address]=10**16
-                with self.assertRaisesRegex(ValueError,'USDT'):wd.preview(self.wid)
-                self.node.tokens[address]=0
-            self.node.tokens[MIDDLE]=10**16
-            quote.return_value=Decimal('0.9999')
-            wd.preview(self.wid)
-            quote.return_value=Decimal('1.0001')
-            with self.assertRaisesRegex(ValueError,'USDT'):wd.preview(self.wid)
+        for address in (SOURCE, MIDDLE):
+            for amount in (10**16, 10**16 + 1):
+                self.node.tokens[address] = amount
+                with self.assertRaisesRegex(ValueError, r'0\.01 USDT'):
+                    wd.preview(self.wid)
+            self.node.tokens[address] = 0
+        self.assertFalse(self.node.sent)
 
-    def test_quote_failure_keeps_gas(self):
-        self.node.tokens[SOURCE]=1
-        with patch.object(wd,'urlopen',side_effect=TimeoutError):
-            with self.assertRaisesRegex(ValueError,'USDT/USD'):wd.preview(self.wid)
+    def test_balance_failure_keeps_gas(self):
+        with patch('swaps.token_balance', side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                wd.preview(self.wid)
         self.assertFalse(self.node.sent)
 
     def test_no_cancel_after_ambiguous_send(self):
