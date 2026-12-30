@@ -177,6 +177,8 @@ def public(row):
     from app import bnb
     p = json.loads(row['plan'])
     result = {k:row[k] for k in ('id','wallet_id','kind','state','created','updated','step','hash','error')}
+    if row['state']=='preview':
+        result['remaining']=max(0,120-(time.time()-row['created']))
     result.update({k:p[k] for k in ('source','middle','destination')})
     result['exchange'] = p.get('exchange','Binance')
     for key in ('amount','expected','minimum','fee','reserve','middle_reserve','topup','retained'):
@@ -264,23 +266,32 @@ def confirm(ident):
     from app import db, settings
     cfg=settings()
     with db() as c:
+        row=c.execute('SELECT * FROM swaps WHERE id=?',(ident,)).fetchone()
+        if not row: raise ValueError('Расчёт не найден.')
+        if row['state']!='preview': return public(row)
+        assert_idle(c)
+        if time.time()-row['created']>120: raise ValueError('Расчёт старше 2 минут. Рассчитайте заново.')
+    p=json.loads(row['plan']); call=wd.node(p['url'])
+    if p.get('configured_destination') and wd.select_destination(cfg,p['exchange'],'usdt')['withdraw_destination']!=p['destination']:
+        raise ValueError('Депозитный адрес изменился. Повторите расчёт.')
+    verify_contracts(call,row['kind']=='swap')
+    # Both account nonces/balances must still match the approved reserve.
+    for address,balance,nonce in [(p['source'],p['balance'],p['nonce']),(p['middle'],p['middle_balance'],p['middle_nonce'])]:
+        if wd.idle_account(call,address)!=(int(balance),nonce):
+            raise ValueError('Баланс или nonce изменился. Повторите расчёт.')
+    if row['kind']=='usdt' and token_balance(call,p['source'])!=int(p['amount']):
+        raise ValueError('Баланс USDT изменился. Повторите расчёт.')
+    raw,txhash=signed_step(row,p,cfg,call)
+    # No RPC under the writer lock. Only the winning confirmation can publish signed bytes.
+    with db() as c:
         c.execute('BEGIN IMMEDIATE')
         row=c.execute('SELECT * FROM swaps WHERE id=?',(ident,)).fetchone()
         if not row: raise ValueError('Расчёт не найден.')
         if row['state']!='preview': return public(row)
         assert_idle(c)
         if time.time()-row['created']>120: raise ValueError('Расчёт старше 2 минут. Рассчитайте заново.')
-        p=json.loads(row['plan']); call=wd.node(p['url'])
-        if p.get('configured_destination') and wd.select_destination(cfg,p['exchange'],'usdt')['withdraw_destination']!=p['destination']:
-            raise ValueError('Депозитный адрес изменился. Повторите расчёт.')
-        verify_contracts(call,row['kind']=='swap')
-        # Both account nonces/balances must still match the approved reserve.
-        for address,balance,nonce in [(p['source'],p['balance'],p['nonce']),(p['middle'],p['middle_balance'],p['middle_nonce'])]:
-            if wd.idle_account(call,address)!=(int(balance),nonce):
-                raise ValueError('Баланс или nonce изменился. Повторите расчёт.')
-        if row['kind']=='usdt' and token_balance(call,p['source'])!=int(p['amount']):
-            raise ValueError('Баланс USDT изменился. Повторите расчёт.')
-        raw,txhash=signed_step(row,p,cfg,call)
+        if json.loads(row['plan']) != p or settings() != cfg:
+            raise ValueError('Настройки или маршрут изменились. Рассчитайте заново.')
         c.execute("UPDATE swaps SET state='running',raw=?,hash=?,updated=? WHERE id=?",(raw,txhash,time.time(),ident))
         return public(c.execute('SELECT * FROM swaps WHERE id=?',(ident,)).fetchone())
 
@@ -310,13 +321,16 @@ def tick():
     try:
         call=wd.node(p['url'])
         if not row['raw']:
+            cfg=settings()
+            raw,txhash=signed_step(row,p,cfg,call)
             with db() as c:
                 c.execute('BEGIN IMMEDIATE')
                 fresh=c.execute('SELECT * FROM swaps WHERE id=?',(ident,)).fetchone()
                 if fresh['state']!='running' or fresh['raw']: return
-                raw,txhash=signed_step(fresh,p,settings(),call)
+                if fresh['step']!=row['step'] or fresh['updated']!=row['updated']: return
+                if settings()!=cfg: return
                 update(c,ident,raw=raw,hash=txhash,attempted=0,error=None)
-            return
+            return True
         call,receipt,_=wd.receipt_node(p,row['hash'])
         if receipt=='waiting': return
         if receipt is not None:
@@ -340,9 +354,11 @@ def tick():
                     return
                 update(c,ident,state='done' if last else 'running',hashes=json.dumps(hashes),
                        step=row['step']+1,raw=None,hash=None,attempted=0,error=None,received=str(received) if last else None)
-            return
+            return not last
         s=({'source':p['source'],'nonce':p['nonce']} if row['kind']=='swap' else p['steps'][row['step']])
         latest=int(call('eth_getTransactionCount',[s['source'],'latest']),16)
+        if not row['attempted']:
+            balance, nonce=wd.idle_account(call,s['source'])
         if latest!=s['nonce']:
             # Do not release slot or sign another nonce, even after timeout/deadline.
             raise RuntimeError('nonce unresolved')
@@ -355,7 +371,7 @@ def tick():
                     update(c,ident,state='blocked',error='Котировка истекла до отправки. Можно отменить и рассчитать заново.')
                     return
                 # Ensure no external transaction appeared after signing.
-                balance, nonce=wd.idle_account(call,s['source'])
+                if row['attempted']: return
                 if row['kind']=='swap' and balance<int(p['amount'])+p['gas']*p['gas_price']+int(p['reserve']):
                     raise ValueError('Баланс уменьшился: резерв газа не обеспечен. Отправка остановлена.')
                 if nonce!=s['nonce']: raise ValueError('Nonce изменился перед отправкой.')
@@ -371,9 +387,9 @@ def tick():
 
 def run(stop):
     while not stop.is_set():
-        try: tick()
-        except Exception: pass
-        stop.wait(10)
+        try: advanced = tick()
+        except Exception: advanced = False
+        stop.wait(1 if advanced else 10)
 
 
 def install(app):

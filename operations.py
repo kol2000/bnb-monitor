@@ -229,6 +229,7 @@ def diagnostics():
 
 
 def run(stop):
+    import sqlite3
     from app import db, set_status
     with db() as c:
         c.execute("UPDATE operation_notices SET state='unknown',error='Процесс прервался во время отправки; повтор не выполняется.' WHERE state='sending'")
@@ -238,7 +239,10 @@ def run(stop):
             collect_notices()
             deliver_notice()
         except Exception:
-            set_status(operations_error='Ошибка фоновой обработки операций. Проверьте состояние диска.')
+            try:
+                set_status(operations_error='Ошибка фоновой обработки операций. Проверьте состояние диска.')
+            except sqlite3.OperationalError:
+                print('Cannot record operation error; retrying queue', flush=True)
         stop.wait(2)
 
 

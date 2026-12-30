@@ -107,6 +107,20 @@ class SwapTests(unittest.TestCase):
         with self.assertRaises(ValueError):sw.confirm(p['id'])
         self.assertEqual(self.node.sent,[])
 
+    def test_confirmation_does_not_lock_monitor_during_rpc(self):
+        self.node.tokens[SOURCE]=10**18
+        plan=sw.preview(self.wid,'usdt',TARGET)
+        verify=sw.verify_contracts
+        def probe(*args):
+            with app.db() as c:
+                c.execute('PRAGMA busy_timeout=100')
+                c.execute('BEGIN IMMEDIATE')
+            return verify(*args)
+        with patch.object(sw,'verify_contracts',side_effect=probe):
+            confirmed=sw.confirm(plan['id'])
+        self.assertEqual(sw.confirm(plan['id'])['hash'],confirmed['hash'])
+        self.assertFalse(self.node.sent)
+
     def test_preview_reserves_both_accounts_and_does_not_send(self):
         p=sw.preview(self.wid,'swap');r=self.row(p['id']);plan=json.loads(r['plan'])
         self.assertGreater(int(plan['reserve']),int(plan['middle_reserve']))

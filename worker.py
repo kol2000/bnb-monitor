@@ -461,10 +461,9 @@ def run():
         next_price = 0
         previous_source = None
         while not stop.is_set():
-            heartbeat()
-            set_status(worker_seen=time.time())
             stage = 'Чтение настроек мониторинга'
             try:
+                heartbeat()
                 cfg = settings()
                 if time.time() >= next_price:
                     stage = 'Обновление курса BNB (CoinMarketCap)'
@@ -495,7 +494,11 @@ def run():
                         export_balances(cycle_started)
                     next_check = time.time() + settings()['interval']
             except Exception as exc:
-                set_status(error=monitoring_error(stage, exc), running=False)
+                try:
+                    set_status(error=monitoring_error(stage, exc), running=False)
+                except sqlite3.OperationalError as status_error:
+                    if not any(k in str(status_error).lower() for k in ('busy','locked')): raise
+                    print('SQLite busy while recording cycle failure; retrying', flush=True)
                 next_check = time.time() + 30
             stop.wait(2)
 

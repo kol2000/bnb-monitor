@@ -15,8 +15,14 @@ async function refreshSwaps(){
   const d=await api('swaps');swapJobs=d.items;
   const labels={running:'В процессе',blocked:'Приостановлено',done:'Завершено',failed:'Ошибка сети / исполнения',cancelled:'Отменено'};
   $('swaps-items').innerHTML=d.items.map(j=>`<p><strong>${j.kind==='swap'?'BNB → USDT':'USDT → аккаунт 2 → '+escapeHtml(j.exchange||'Binance')} · ${escapeHtml(labels[j.state]||j.state)}</strong><br>${escapeHtml(short(j.source))} · ${escapeHtml(j.amount)} ${j.kind==='swap'?'BNB':'USDT'} · ${escapeHtml(date(j.created))}<br>${j.kind==='usdt'?`Получатель: <span class="mono">${escapeHtml(j.destination)}</span><br>`:''}${j.received!==null?`Получено: ${escapeHtml(j.received)} USDT<br>`:''}${[...j.hashes,...(j.hash?[j.hash]:[])].map((h,i)=>`<a href="https://bscscan.com/tx/${escapeHtml(h)}" target="_blank" rel="noopener noreferrer">Транзакция ${i+1} ↗</a>`).join(' · ')}${j.error?`<small class="negative">${escapeHtml(j.error)}</small>`:''}${j.state==='blocked'?`<button class="secondary" data-swap-resume="${j.id}">Продолжить проверку</button>`:''}${j.can_cancel?` <button class="secondary" data-swap-cancel="${j.id}">Отменить до отправки</button>`:''}</p>`).join('')||'<p class="muted">Операций пока нет.</p>';
+  $('usdt-history').innerHTML=d.items.filter(j=>j.kind==='usdt').map(j=>{
+   const hashes=[...new Set([...j.hashes,j.hash].filter(h=>/^0x[0-9a-f]{64}$/i.test(h||'')))];
+   const links=hashes.map((h,i)=>`<a href="https://bscscan.com/tx/${h}" target="_blank" rel="noopener noreferrer">Транзакция ${i+1} ↗</a>`).join(' · ');
+   const route=[j.source,j.middle,j.destination].map(a=>escapeHtml(short(a))).join(' → ');
+   return `<p><strong>${escapeHtml(j.amount)} USDT → ${escapeHtml(j.exchange||'Binance')} · ${escapeHtml(labels[j.state]||j.state)}</strong><br>${escapeHtml(date(j.created))} · Подтверждено шагов: ${Number(j.step)} из ${Number(j.topup)>0?3:2}<br>${route}<br>${links}${j.error?'<br>'+escapeHtml(j.error):''}${j.state==='blocked'?'<br>Для проверки откройте «Обмен BNB / USDT».':''}</p>`;
+  }).join('')||'<p class="muted">Среди последних 50 операций обмена и вывода нет переводов USDT.</p>';
   renderWallets();
- }catch(e){if(!$('tab-swaps').hidden)toast(e.message,true);}
+ }catch(e){if(!$('tab-withdrawals').hidden)$('usdt-history').textContent='Не удалось обновить журнал USDT. Повторяем проверку…';if(!$('tab-swaps').hidden)toast(e.message,true);}
 }
 $('wallet-list').addEventListener('click',async e=>{
  const b=e.target.closest('[data-swap],[data-usdt-transfer]');if(!b||swapBusy)return;

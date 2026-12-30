@@ -30,13 +30,39 @@ async function pollTransfer(s){
   const p=await api(s.base+'/'+s.plan.id);
   if(transferSession!==s)return;
   if(p.state==='preview'){
-   $('transfer-status').textContent='Подтверждение отправки пока не получено. Повторная отправка не выполняется. Продолжаем сверку; при длительном ожидании откройте журнал операций.';
+   const expired=s.asset==='usdt' && p.remaining===0;
+   if(expired || s.rejected){
+    resetPreview(s,s.issue||'Срок расчёта истёк. Подтверждение не принято.');
+    return;
+   }
+   $('transfer-status').textContent=(s.issue||'Ответ на подтверждение пока не получен.')+'\nСверяем статус. Не повторяйте перевод.';
   }else renderTransferStatus(s,p);
  }catch(e){if(transferSession===s)$('transfer-status').textContent='Не удалось проверить статус: '+e.message+'\nЭто не означает отмену перевода. Проверка повторится автоматически.';}
  finally{
   s.polling=false;
-  if(transferSession===s&&$('transfer-dialog').open&&!['done','failed','cancelled'].includes(s.result?.state))s.timer=setTimeout(()=>pollTransfer(s),3000);
+  if(s.phase==='tracking'&&transferSession===s&&$('transfer-dialog').open&&!['done','failed','cancelled'].includes(s.result?.state))s.timer=setTimeout(()=>pollTransfer(s),3000);
  }
+}
+function resetPreview(s,message){
+ clearTimeout(s.timer);
+ s.phase='choose';s.plan=null;
+ $('transfer-status').textContent=message;
+ $('transfer-status').className='negative';
+ $('transfer-reopen').hidden=true;
+ $('transfer-options').hidden=false;
+ $('transfer-exchange').disabled=false;
+ $('transfer-exchange').onchange();
+ $('transfer-next').hidden=false;
+ $('transfer-next').disabled=false;
+ $('transfer-next').textContent='Рассчитать заново';
+ $('transfer-close').textContent='Закрыть';
+}
+function countDown(s){
+ if(s!==transferSession||s.phase!=='confirm'||!$('transfer-dialog').open)return;
+ const left=Math.ceil((s.until-Date.now())/1000);
+ if(left<=0)return resetPreview(s,'Расчёт устарел. Перевод не подтверждён.');
+ $('transfer-status').textContent='Проверьте расчёт и подтвердите перевод. Осталось '+left+' сек.';
+ s.timer=setTimeout(()=>countDown(s),500);
 }
 async function openWalletTransfer(wid,asset){
  if(appDialogBusy)return;
@@ -47,6 +73,7 @@ async function openWalletTransfer(wid,asset){
  $('transfer-options').hidden=false;$('transfer-details').textContent='Загружаем биржи…';
  $('transfer-status').textContent='';$('transfer-status').className='';$('transfer-updated').textContent='';$('transfer-links').innerHTML='';
  next.hidden=false;next.disabled=true;next.textContent='Рассчитать';$('transfer-close').textContent='Отмена';
+ $('transfer-reopen').hidden=true;select.disabled=false;
  const closed=new Promise(resolve=>dialog.addEventListener('close',()=>{clearTimeout(s.timer);appDialogBusy=false;resolve();},{once:true}));
  $('transfer-close').onclick=()=>dialog.close();
  dialog.oncancel=()=>{};dialog.showModal();
@@ -59,20 +86,23 @@ async function openWalletTransfer(wid,asset){
   next.onclick=async()=>{
    if(next.disabled)return;next.disabled=true;
    if(s.phase==='choose'){
-    s.phase='calculating';select.disabled=true;$('transfer-status').textContent='Рассчитываем маршрут и комиссии…';
+    s.issue='';s.rejected=false;$('transfer-status').className='';s.phase='calculating';select.disabled=true;$('transfer-status').textContent='Рассчитываем маршрут и комиссии…';
     try{
      s.plan=await api('wallets/'+wid+(asset==='bnb'?'/withdraw/preview':'/usdt-transfer/preview'),'POST',{exchange:select.value});
      if(transferSession!==s||!dialog.open)return;
      $('transfer-options').hidden=true;$('transfer-details').textContent=transferPreview(s.plan,asset);
      $('transfer-status').textContent='Проверьте расчёт и подтвердите перевод.';s.phase='confirm';next.textContent='Подтвердить перевод';next.disabled=false;
+     s.until=Date.now()+1000*(s.plan.remaining??(asset==='usdt'?120:180));countDown(s);
     }catch(e){if(transferSession!==s||!dialog.open)return;$('transfer-status').textContent=e.message;s.phase='choose';next.disabled=false;}
     finally{if(transferSession===s)select.disabled=false;}
    }else if(s.phase==='confirm'){
+    clearTimeout(s.timer);
+    if(Date.now()>=s.until)return resetPreview(s,'Расчёт устарел. Перевод не подтверждён.');
     s.phase='sending';next.hidden=true;$('transfer-close').textContent='Скрыть — операция продолжится';
     $('transfer-status').textContent='Отправляем подтверждение. Не закрывайте приложение…';
     $('transfer-reopen').hidden=false;$('transfer-reopen').textContent='Открыть ход перевода';
     try{const p=await api(s.base+'/'+s.plan.id+'/confirm','POST',{});if(p?.state)renderTransferStatus(s,p);}
-    catch(e){$('transfer-status').textContent='Ответ на подтверждение не получен: '+e.message+'\nПроверяем сохранённую операцию. Повторно не отправляем.';}
+    catch(e){s.issue=e.message;s.rejected=e.status===400;$('transfer-status').textContent='Ответ на подтверждение не получен: '+e.message+'\nПроверяем сохранённую операцию. Повторно не отправляем.';}
     s.phase='tracking';await pollTransfer(s);
     refreshWithdrawals();refreshSwaps();
    }
