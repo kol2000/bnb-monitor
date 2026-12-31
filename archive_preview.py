@@ -454,11 +454,21 @@ def verification_block(number):
     return stamp, value['hash']
 
 
+def observed_for_90_days(row, now):
+    with db() as c:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_observed'").fetchone():
+            return False
+        seen = c.execute("""SELECT o.since FROM archive_observed o JOIN wallets w
+            ON w.id=o.wallet_id AND w.address=o.address
+            WHERE o.wallet_id=? AND o.address=?""", (row['wallet_id'],row['address'])).fetchone()
+        return bool(seen and 0 < seen[0] <= now-DAYS*86400)
+
+
 def verify_candidate(row, *, sleeper=time.sleep):
     """Read-only snapshot verification. Never authorizes a later automatic move.
 
     Historical nonce > 0 proves use before the cutoff (not key creation time).
-    A zero nonce is NOT proof of a new address. Keep such addresses for review.
+    Automatic runs can also use positive historical incoming evidence or verified observation.
     """
     evidence = {}
     try:
@@ -503,7 +513,23 @@ def verify_candidate(row, *, sleeper=time.sleep):
                     return 'active', 'Обнаружена активность после предварительного сканирования.', evidence
                 low = high + 1
                 sleeper(0.5)
-        if old_nonce == 0:
+        observed_only = False
+        if old_nonce == 0 and RPC_GUARD is not None:
+            # Positive evidence only. A negative count cannot prove an unused address.
+            incoming = count_result(rpc('nr_getAssetTransfersCount', [{
+                'category': KINDS, 'toAddress':address, 'excludeZeroValue':True,
+                'fromBlock':hex(max(0,cutoff-WINDOW)), 'toBlock':hex(cutoff)}]))
+            evidence['old_incoming'] = incoming
+            if not incoming:
+                # A confirmed historical deposit is also positive evidence of use.
+                with db() as c:
+                    event = c.execute("""SELECT 1 FROM events WHERE wallet_id=? AND address=?
+                        AND block>0 AND block<=? AND created>0 AND created<? AND delta NOT LIKE '-%'
+                        AND delta!='0' LIMIT 1""",(row['wallet_id'],address,cutoff,cutoff_stamp)).fetchone()
+                if event:
+                    incoming = evidence['old_incoming'] = 1
+            observed_only = not incoming and observed_for_90_days(row, time.time())
+        if old_nonce == 0 and not evidence.get('old_incoming') and not observed_only:
             return 'age_unknown', ('Нет подтверждения использования адреса более 90 дней назад. '
                                    'Нулевой nonce не означает, что кошелёк новый.'), evidence
         bnb = count_result(rpc('eth_getBalance', [address, hex(head)]))
@@ -515,6 +541,10 @@ def verify_candidate(row, *, sleeper=time.sleep):
         evidence.update(bnb_wei=str(bnb), usdt_units=str(usdt))
         if verification_block(head) != (stamp, block_hash):
             raise IndexerError('Verification block changed during scan')
+        if observed_only:
+            if bnb or usdt:
+                return 'age_unknown', 'Без исторической активности требуется строго нулевой баланс.', evidence
+            return 'verified_snapshot', 'Наблюдаем минимум 90 дней, активность отсутствует, оба баланса нулевые.', evidence
         if bnb or usdt:
             return 'has_balance', 'Есть остаток BNB или USDT; оставлен для ручной проверки.', evidence
         return 'verified_snapshot', ('Активность не обнаружена до указанного блока; '

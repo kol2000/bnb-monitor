@@ -198,6 +198,10 @@ async function refresh(){
  }
  if(s.running&&s.cycle_total)$('last-check').textContent+=` · ${s.cycle_done||0}/${s.cycle_total} проверок`;
  if(s.last_full_cycle)$('last-check').textContent+=' · полный успешный: '+date(s.last_full_cycle);
+ if(s.running&&s.cycle_done>0&&s.cycle_started&&s.cycle_total>s.cycle_done){
+  const elapsed=Date.now()/1000-s.cycle_started;
+  if(elapsed>5)$('last-check').textContent+=' · '+(60*s.cycle_done/elapsed).toFixed(1)+' проверок/мин · осталось ≈ '+Math.ceil(elapsed*(s.cycle_total-s.cycle_done)/s.cycle_done/60)+' мин';
+ }
  if(s.last_cycle_duration)$('last-check').textContent+=` · ${Math.round(s.last_cycle_duration)} сек.`;
  staleAfter=Math.max(180,Number(d.settings.interval)*2+Math.max(0,s.last_cycle_duration||0));activeWithdrawals=d.active_withdrawals||[];walletRows=d.wallets;renderWallets();
  const ec=d.settings;
@@ -221,14 +225,24 @@ $('logout').onclick=async()=>{try{await api('logout','POST',{});location.reload(
 async function refreshArchivePreview(){
  try{
   const d=await api('archive-preview');
-  $('archive-summary').textContent='Проверено: '+d.checked+' из '+d.total+
-   ' · предварительных кандидатов: '+d.candidates+' · неизвестно: '+d.unknown+
-   ' · режим: без архивирования';
+  const b=d.budget;
+  const fmt=n=>Number(n).toLocaleString('ru-RU');
+  $('archive-budget').textContent=b?
+   (b.paused?'Пауза по бюджету. Для запуска нужно 15 000 CU. Ориентировочно доступны с '+date(b.resume):'Бюджет доступен')+
+   ' · Осталось за 24 часа '+fmt(b.day.left)+' из '+fmt(b.day.limit)+' CU · за 31 день '+fmt(b.month.left)+' из '+fmt(b.month.limit)+' CU':
+   'Расход CU пока не зарегистрирован.';
+  $('archive-summary').textContent='Завершено проверок '+d.checked+' из '+d.total+
+   ' · кандидатов '+d.candidates+' · возраст не подтверждён '+d.items.filter(r=>r.result==='age_unknown').length+
+   ' · сканируется '+d.items.filter(r=>r.decision==='scanning').length+' · нет результата '+(d.total-d.items.length);
+  $('archive-history').innerHTML=(d.history||[]).map(r=>escapeHtml(date(r.created))+' · '+escapeHtml(r.address)).join('<br>')||'Переносов пока нет.';
+  const reasons={active:'При сверке найдена активность',age_unknown:'Возраст не подтверждён или требуется нулевой баланс',unknown:'Не удалось подтвердить историю',has_balance:'Обнаружен остаток, проверяются пороги',verified_snapshot:'Сверка пройдена, перед переносом нужна повторная проверка'};
   $('archive-preview-items').innerHTML=d.items.map(r=>{
-   const label=r.decision==='candidate'?'Предварительный кандидат':r.decision==='active'?'Есть активность':'Неизвестно';
+   const label=reasons[r.result]||({candidate:'Предварительный кандидат',active:'Есть активность',scanning:'Проверяем историю',unknown:'Неизвестно'}[r.decision]||'Неизвестно');
+   const next=r.next_check?(r.next_check>d.now?' · Повтор не раньше '+date(r.next_check):' · В очереди на повторную проверку'):'';
+   const since=r.since?' · Наблюдение с '+date(r.since):'';
    return '<tr><td>'+escapeHtml(r.name)+'<br><small class="mono">'+escapeHtml(short(r.address))+
     '</small></td><td>'+escapeHtml(r.last_activity?date(r.last_activity):'Нет надёжной даты')+
-    '</td><td>'+escapeHtml(label)+'<br><small>'+escapeHtml(r.detail)+'</small></td></tr>';
+    '</td><td>'+escapeHtml(label)+'<br><small>'+escapeHtml((r.result?"":r.detail)+since+next)+'</small></td></tr>';
   }).join('')||'<tr><td colspan="3">Результатов пока нет. Запустите диагностическую проверку на сервере.</td></tr>';
  }catch(err){toast(err.message,true);}
 }

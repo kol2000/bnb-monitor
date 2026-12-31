@@ -6,9 +6,15 @@ import sys
 import time
 import uuid
 from contextlib import contextmanager
+if __name__ == '__main__' and sys.argv[1:] == ['prepare']:
+    from archive_budget import paused_before_import
+    if paused_before_import(os.environ.get('DATA_DIR','/data')):
+        print('Пауза автоархива: на новую партию пока не хватает CU.', flush=True)
+        raise SystemExit(0)
+
 import archive_approved as move
 import archive_preview as preview
-from archive_budget import guard, BudgetPause
+from archive_budget import guard, BudgetPause, snapshot
 from app import DATA, db, settings, RemoteError
 
 PLAN = DATA / 'archive-auto-plan.json'
@@ -48,11 +54,24 @@ def prepare():
         raise RemoteError('Автоархив: требуется синхронизация листа bnb кошельки.')
     with lock():
         # A lost response is reconciled before any new scan or move.
-        if JOURNAL.exists() or PLAN.exists():
+        if JOURNAL.exists():
             return 10
         now = time.time()
         with db() as c:
+            budget = snapshot(c, now)
+        # Accumulate enough for a useful batch instead of spending each released
+        # request on repeated startup checks. Reconciliation always has priority.
+        if budget and budget['paused']:
+            raise BudgetPause('Пауза автоархива: ожидаем освобождения CU.')
+        if PLAN.exists():
+            return 10
+        with db() as c:
             preview.schema(c)
+            c.execute('CREATE TABLE IF NOT EXISTS archive_observed (wallet_id INTEGER PRIMARY KEY, address TEXT, since REAL)')
+            c.execute('''INSERT INTO archive_observed(wallet_id,address,since)
+                         SELECT id,address,? FROM wallets WHERE 1
+                         ON CONFLICT(wallet_id) DO UPDATE SET address=excluded.address,since=excluded.since
+                         WHERE archive_observed.address!=excluded.address''', (now,))
             c.execute('CREATE TABLE IF NOT EXISTS archive_auto_attempts (wallet_id INTEGER PRIMARY KEY, address TEXT, checked REAL, result TEXT)')
             candidates = [dict(r) for r in c.execute('''SELECT p.* FROM archive_activity_preview p
                 JOIN wallets w ON w.id=p.wallet_id AND w.address=p.address
@@ -60,11 +79,37 @@ def prepare():
                 WHERE p.decision='candidate' AND COALESCE(a.checked,0)<?
                 ORDER BY COALESCE(a.checked,0),w.id LIMIT 5''', (now-RECHECK,))]
         selected = {}
+        boundary = None
         for row in candidates:
+            if selected:
+                # Persist a verified selection before another check can exhaust CU.
+                with db() as c:
+                    remaining = snapshot(c)
+                if remaining and min(remaining['day']['left'],remaining['month']['left']) < 15000:
+                    break
+            # Slide only inside a fully checked interval. Never extend its tip here.
+            if row.get('scan_method') == 'count' and (row.get('checked_at') or now) <= now-RECHECK:
+                if boundary is None:
+                    tip, _ = preview.safe_tip()
+                    boundary = preview.find_cutoff(tip, now)
+                cutoff = min(boundary, row['tip_block']-1)
+                if cutoff > row['cutoff_block']:
+                    with db() as c:
+                        changed = c.execute("""UPDATE archive_activity_preview SET cutoff_block=?
+                            WHERE wallet_id=? AND address=? AND decision='candidate' AND tip_block=?
+                            AND cutoff_block=? AND scan_method='count'""",
+                            (cutoff,row['wallet_id'],row['address'],row['tip_block'],row['cutoff_block']))
+                        if not changed.rowcount:
+                            continue
+                    row['cutoff_block'] = cutoff
             status, detail, evidence = preview.verify_candidate(row)
             with db() as c:
                 c.execute('INSERT OR REPLACE INTO archive_auto_attempts VALUES(?,?,?,?)',
                           (row['wallet_id'], row['address'], time.time(), status))
+                if status == 'active':
+                    c.execute("""UPDATE archive_activity_preview SET decision='active',detail=?,checked_at=?
+                                 WHERE wallet_id=? AND address=? AND decision='candidate'""",
+                              ('При сверке найдена активность',time.time(),row['wallet_id'],row['address']))
             advance_checkpoint(row, status, evidence)
             if eligible(status, evidence):
                 selected[str(row['wallet_id'])] = row['address'].lower()
