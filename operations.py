@@ -36,7 +36,7 @@ def queue_balance(c, address, height=0):
 
 
 def priority_once():
-    from app import db, settings, rpc, RemoteError, record_balance, usdt_balance, usdt_decimals
+    from app import db, settings, monitor_rpc as rpc, RemoteError, record_balance, usdt_balance, usdt_decimals
     cfg = settings()
     with db() as c:
         jobs = [dict(r) for r in c.execute('SELECT * FROM priority_balances WHERE retry_at<=? ORDER BY requested LIMIT 4', (time.time(),))]
@@ -238,6 +238,8 @@ def run(stop):
             priority_once()
             collect_notices()
             deliver_notice()
+            if status_value('operations_error', None):
+                set_status(operations_error=None)
         except Exception:
             try:
                 set_status(operations_error='Ошибка фоновой обработки операций. Проверьте состояние диска.')

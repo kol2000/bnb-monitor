@@ -173,13 +173,29 @@ def telegram_opener():
     return build_opener(TelegramProxy({'https': proxy}), TelegramNoRedirect())
 
 
+from contextvars import ContextVar
+
+# Local to one monitoring call, never changes submission or signing RPC.
+_read_timeout = ContextVar('monitor_read_timeout', default=30)
+
+
+def monitor_rpc(url, method, params):
+    if method not in ('eth_chainId', 'eth_getBlockByNumber', 'eth_getBalance', 'eth_call'):
+        raise ValueError('Недопустимый метод мониторинга')
+    token = _read_timeout.set(5)
+    try:
+        return rpc(url, method, params)
+    finally:
+        _read_timeout.reset(token)
+
+
 def post_json(url, payload):
     # Never return raw network exceptions: URLs may contain API keys or bot tokens.
     try:
         req = Request(url, data=json.dumps(payload).encode(),
                       headers={'Content-Type': 'application/json', 'User-Agent': 'BNB-Monitor/1.0', 'Accept-Encoding':'gzip'})
         open_request = telegram_opener().open if urlparse(url).hostname == 'api.telegram.org' else urlopen
-        with open_request(req, timeout=30 if payload.get('jsonrpc') == '2.0' else 12) as r:
+        with open_request(req, timeout=_read_timeout.get() if payload.get('jsonrpc') == '2.0' else 12) as r:
             raw = r.read(2_000_001)
             encoding = r.headers.get('Content-Encoding', '').lower()
         if len(raw) > 2_000_000:
@@ -400,11 +416,35 @@ def state():
 def archive_preview_state():
     # Preview only: never change a wallet's monitoring or archival status.
     import archive_preview
+    from archive_budget import snapshot
     items = archive_preview.report()
     with db() as c:
         total = c.execute('SELECT COUNT(*) FROM wallets').fetchone()[0]
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        budget = snapshot(c)
+        attempts = {}
+        observed = {}
+        history = []
+        if 'archive_auto_attempts' in tables:
+            attempts = {(r['wallet_id'],r['address']):r for r in c.execute('SELECT * FROM archive_auto_attempts')}
+        if 'archive_observed' in tables:
+            observed = {(r['wallet_id'],r['address']):r['since'] for r in c.execute('SELECT * FROM archive_observed')}
+        if 'archived_wallet_records' in tables:
+            history = [dict(r) for r in c.execute("""SELECT address,created FROM archived_wallet_records
+                        ORDER BY created DESC LIMIT 50""")]
+    for item in items:
+        key = (item['id'],item['address'])
+        attempt = attempts.get(key)
+        item['since'] = observed.get(key)
+        if item['decision']=='candidate' and attempt:
+            item['result'] = attempt['result']
+            item['verified_at'] = attempt['checked']
+            item['next_check'] = attempt['checked'] + 7*86400
+        elif item['decision'] in ('active','unknown') and item['checked_at']:
+            item['next_check'] = item['checked_at'] + 7*86400
     return {
-        'items': items, 'total': total, 'checked': len(items),
+        'budget':budget, 'history':history, 'now':time.time(),
+        'items': items, 'total': total, 'checked': sum(r['decision']!='scanning' for r in items),
         'candidates': sum(item['decision'] == 'candidate' for item in items),
         'unknown': sum(item['decision'] == 'unknown' for item in items),
         'mode': 'preview-only'

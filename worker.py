@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import errno
 import sqlite3
@@ -6,7 +7,7 @@ import signal
 import threading
 import time
 from urllib.parse import urlsplit
-from app import ASSET_FIELDS, usdt_balance, usdt_decimals, DATA, RemoteError, bnb, db, record_balance, rpc, settings, set_status, telegram
+from app import ASSET_FIELDS, usdt_balance, usdt_decimals, DATA, RemoteError, bnb, db, record_balance, monitor_rpc as rpc, settings, set_status, telegram
 from sheets_sync import sync_once, export_balances
 from prices import fetch_quote, usd
 import withdrawals
@@ -139,7 +140,9 @@ def finalized_asset_sample(cache, w, asset, block_col):
                     raise RemoteError('RPC вернул некорректный баланс.')
                 amount = int(raw, 16)
             return height, amount
-        except RemoteError:
+        except RemoteError as exc:
+            if 'Тайм-аут' in str(exc) or 'TimeoutError' in str(exc):
+                raise
             if reused and attempt == 0:
                 cache.invalidate()
                 continue
@@ -147,10 +150,31 @@ def finalized_asset_sample(cache, w, asset, block_col):
     raise RemoteError('Не удалось прочитать баланс с финализированного блока.')
 
 
+def parallel_samples(pool, items, url, recovered, delay):
+    # At most two outstanding reads, no SQLite or notifications on pool threads.
+    # Each lane owns its block cache. Drain in input order for deterministic writes.
+    caches = [FinalizedBlockCache(url, recovered) for _ in range(2)]
+    pending = []
+    for i, (key, wallet) in enumerate(items):
+        if stop.is_set():
+            return
+        if len(pending) == 2:
+            yield pending.pop(0)
+        if i:
+            stop.wait(delay)
+        if stop.is_set():
+            return
+        asset = key[1]
+        task = pool.submit(finalized_asset_sample, caches[i % 2], wallet,
+                           asset, ASSET_FIELDS[asset][1])
+        pending.append((key, wallet, task))
+    yield from pending
+
+
 def check_once():
     cfg = settings()
     started = time.time()
-    set_status(check_requested=False, running=True, cycle_started=started, cycle_done=0, cycle_total=0)
+    set_status(check_requested=False, running=True, cycle_started=started, cycle_done=0, cycle_total=0, error=None)
     try:
         with db() as c:
             wallets = [dict(r) for r in c.execute('SELECT * FROM wallets ORDER BY id')]
@@ -184,57 +208,72 @@ def check_once():
                 continue
             consecutive = 0
             provider_stats = rpc_stats[index]
+            stats_lock = threading.Lock()
             def recovered():
-                provider_stats['retry_recovered'] += 1
+                with stats_lock:
+                    provider_stats['retry_recovered'] += 1
             try:
                 heartbeat()
                 if int(retry_rpc_read(url, 'eth_chainId', [], recovered), 16) != 56:
                     raise RemoteError('RPC подключён не к BSC mainnet (chain ID 56).')
                 token_verified = False
                 finalized_cache = FinalizedBlockCache(url, recovered)
-                for (wid, asset), w in list(remaining.items()):
-                    balance_col, block_col, checked_col, error_col = ASSET_FIELDS[asset]
-                    if stop.is_set():
-                        break
-                    heartbeat()
-                    provider_stats['attempts'] += 1
+                items = list(remaining.items())
+                parallel = len(items) >= 10
+                if parallel and any(key[1]=='USDT' for key, _ in items):
                     try:
-                        if asset == 'USDT' and not token_verified:
-                            usdt_decimals(lambda endpoint, method, params: retry_rpc_read(endpoint, method, params, recovered), url)
-                            token_verified = True
-                        height, amount = finalized_asset_sample(finalized_cache, w, asset, block_col)
-                        if amount is None:
-                            with db() as c:
-                                c.execute(f'UPDATE wallets SET {checked_col}=?,{error_col}=NULL WHERE id=?', (time.time(), wid))
-                        else:
-                            record_balance(wid, amount, height, cfg, asset)
-                        consecutive = 0
-                        rpc_health[key] = {'failures': 0, 'until': 0}
-                        remaining.pop((wid, asset))
-                        provider_stats['success'] += 1
-                        if (wid, asset) in asset_errors:
-                            provider_stats['failover_recovered'] += 1
-                            asset_errors.pop((wid, asset), None)
-                        used = index + 1
-                        set_status(cycle_done=len(wallets)*len(assets)-len(remaining), cycle_total=len(wallets)*len(assets))
-                    except (RemoteError, ValueError, KeyError, TypeError) as exc:
-                        last_error = str(exc) if isinstance(exc, RemoteError) else 'Некорректный ответ RPC.'
-                        asset_errors[(wid, asset)] = last_error
-                        provider_stats['errors'] += 1
-                        consecutive += 1
-                        if consecutive >= 3:
-                            failures = min(health.get('failures', 0) + 1, 5)
-                            rpc_health[key] = {'failures': failures, 'until': time.time()+min(300, 15*2**failures)}
+                        usdt_decimals(lambda endpoint, method, params: retry_rpc_read(endpoint, method, params, recovered), url)
+                        token_verified = True
+                    except (RemoteError, ValueError, KeyError, TypeError):
+                        parallel = False  # keep BNB available on token errors
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    samples = (parallel_samples(pool, items, url, recovered, cfg['rpc_success_delay'])
+                               if parallel else ((key, w, None) for key, w in items))
+                    for (wid, asset), w, task in samples:
+                        balance_col, block_col, checked_col, error_col = ASSET_FIELDS[asset]
+                        if stop.is_set():
                             break
-                    # Persist a live snapshot without writing SQLite after every
-                    # asset read. Failed attempts count too; the final snapshot is
-                    # still saved at provider exit and at the end of the cycle.
-                    if provider_stats['attempts'] % 10 == 0:
-                        set_status(rpc_cycle_stats=rpc_stats)
-                    # Keep backoff on consecutive RPC failures; successful requests
-                    # use a configurable delay to balance speed and public-RPC quotas.
-                    delay = cfg['rpc_success_delay'] if consecutive == 0 else min(8.0, 2.0 ** consecutive)
-                    stop.wait(delay)
+                        heartbeat()
+                        provider_stats['attempts'] += 1
+                        try:
+                            if asset == 'USDT' and not token_verified:
+                                usdt_decimals(lambda endpoint, method, params: retry_rpc_read(endpoint, method, params, recovered), url)
+                                token_verified = True
+                            height, amount = task.result() if task else finalized_asset_sample(finalized_cache, w, asset, block_col)
+                            if amount is None:
+                                with db() as c:
+                                    c.execute(f'UPDATE wallets SET {checked_col}=?,{error_col}=NULL WHERE id=?', (time.time(), wid))
+                            else:
+                                record_balance(wid, amount, height, cfg, asset)
+                            consecutive = 0
+                            rpc_health[key] = {'failures': 0, 'until': 0}
+                            remaining.pop((wid, asset))
+                            provider_stats['success'] += 1
+                            if (wid, asset) in asset_errors:
+                                provider_stats['failover_recovered'] += 1
+                                asset_errors.pop((wid, asset), None)
+                            used = index + 1
+                            set_status(cycle_done=len(wallets)*len(assets)-len(remaining), cycle_total=len(wallets)*len(assets))
+                        except (RemoteError, ValueError, KeyError, TypeError) as exc:
+                            last_error = str(exc) if isinstance(exc, RemoteError) else 'Некорректный ответ RPC.'
+                            asset_errors[(wid, asset)] = last_error
+                            provider_stats['errors'] += 1
+                            consecutive += 1
+                            timeout = 'Тайм-аут' in last_error or 'TimeoutError' in last_error
+                            if consecutive >= 3 or (timeout and index+1 < len(cfg['rpc_urls'])):
+                                failures = min(health.get('failures', 0) + 1, 5)
+                                rpc_health[key] = {'failures': failures, 'until': time.time()+min(300, 15*2**failures)}
+                                break
+                        # Persist a live snapshot without writing SQLite after every
+                        # asset read. Failed attempts count too; the final snapshot is
+                        # still saved at provider exit and at the end of the cycle.
+                        if provider_stats['attempts'] % 10 == 0:
+                            set_status(rpc_cycle_stats=rpc_stats)
+                        # Keep backoff on consecutive RPC failures; successful requests
+                        # use a configurable delay to balance speed and public-RPC quotas.
+                        delay = cfg['rpc_success_delay'] if consecutive == 0 else min(8.0, 2.0 ** consecutive)
+                        if not parallel or consecutive:
+                            stop.wait(delay)
             except (RemoteError, ValueError, KeyError, TypeError) as exc:
                 last_error = str(exc) if isinstance(exc, RemoteError) else 'Некорректный ответ RPC.'
                 failures = min(health.get('failures', 0) + 1, 5)
