@@ -224,11 +224,11 @@ def requests_for(srcprop,dstprop,indices,offset,job,frozen):
 
 
 def assert_idle(c):
-    # All financial operations must be settled before temporarily stopping services.
-    for table in ('withdrawals','swaps','binance_jobs','exchange_jobs','usdt_withdrawals'):
-        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
-            if c.execute('SELECT 1 FROM '+table+" WHERE state NOT IN ('done','failed','cancelled','preview','expired','closed') LIMIT 1").fetchone():
-                raise RemoteError('Есть незавершённая финансовая операция в '+table+'. Перенос остановлен.')
+    import archive_gate
+    try:
+        archive_gate.assert_idle(c)
+    except archive_gate.Busy as exc:
+        raise RemoteError(str(exc)) from None
 
 
 def finish_local(j):
@@ -395,7 +395,10 @@ def main(*, allow_empty=False):
 
 
 if __name__=='__main__':
-    try: main()
+    try:
+        from archive_gate import gate
+        with gate(DATA, exclusive=True):
+            main()
     except Exception as e:
         print('ОСТАНОВЛЕНО:',str(e) if isinstance(e,RemoteError) else type(e).__name__,flush=True)
         raise SystemExit(1)

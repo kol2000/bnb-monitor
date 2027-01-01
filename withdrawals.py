@@ -240,6 +240,9 @@ def public(row):
     from app import bnb
     p = json.loads(row['plan'])
     result = {key: row[key] for key in ('id', 'wallet_id', 'created', 'state', 'updated', 'hash1', 'hash2', 'error')}
+    result['attempted'] = bool(row['attempted2' if row['state']=='pending2' else 'attempted1'])
+    if row['state']=='preview':
+        result['remaining'] = max(0,180-(time.time()-row['created']))
     result['legs'] = p.get('legs', 2)
     result['exchange'] = p.get('exchange', exchange_label(p['destination']))
     for key in ('source', 'middle', 'destination'):
@@ -325,6 +328,10 @@ def confirm(ident):
         if current['state'] != 'preview':
             return public(current)
         from swaps import assert_idle
+        from archive_gate import live_wallet
+        live_wallet(c,current,plan)
+        if time.time()-current['created']>=180 or any(current[k] for k in ('raw1','raw2','attempted1','attempted2','hash1','hash2')):
+            raise ValueError('Расчёт устарел или содержит признаки отправки. Требуется сверка.')
         assert_idle(c)
         c.execute("""UPDATE withdrawals SET state='pending1',raw1=?,raw2=?,hash1=?,hash2=?,updated=?
                      WHERE id=?""", ('0x'+signed[0].raw_transaction.hex(), ('0x'+signed[1].raw_transaction.hex()) if len(signed)>1 else None,
@@ -422,6 +429,8 @@ def tick():
     leg = 1 if row['state'] == 'pending1' else 2
     try:
         txhash = row[f'hash{leg}']
+        from archive_gate import validate_signed
+        validate_signed(row[f'raw{leg}'], txhash)
         call, receipt, working_url = receipt_node(plan, txhash)
         if working_url != plan['url']:
             plan['url'] = working_url
@@ -464,7 +473,11 @@ def tick():
             if estimate != GAS:
                 raise ValueError('Оценка газа изменилась. Вывод приостановлен.')
             # Persist BEFORE send, so loss of acknowledgement cannot trigger resigning.
-            update(ident, **{f'attempted{leg}': 1})
+            with db() as c:
+                if not c.execute(f"""UPDATE withdrawals SET attempted{leg}=1,updated=?
+                    WHERE id=? AND state=? AND attempted{leg}=0 AND hash{leg}=? AND raw{leg}=?""",
+                    (time.time(),ident,row['state'],txhash,row[f'raw{leg}'])).rowcount:
+                    return
         returned = call('eth_sendRawTransaction', [row[f'raw{leg}']])
         if not isinstance(returned, str) or returned.lower() != txhash:
             raise RemoteError('RPC не подтвердил хеш. Проверяем квитанцию; новую транзакцию не создаём.')

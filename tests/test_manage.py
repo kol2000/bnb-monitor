@@ -52,7 +52,7 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):manage.update()
             self.assertFalse(any('pull' in call.args[0] for call in run.call_args_list))
     def test_failed_update_rolls_back(self):
-        with patch.object(manage,'run',return_value=''),patch.object(manage,'backup',return_value=self.root/'backups'/'one'),patch.object(manage,'compose',side_effect=RuntimeError('build error')),patch.object(manage,'rollback') as rollback:
+        with patch.object(manage,'run',return_value=''),patch.object(manage,'backup',return_value=self.root/'backups'/'one'),patch.object(manage,'verify_backup'),patch.object(manage,'compose',side_effect=RuntimeError('build error')),patch.object(manage,'rollback') as rollback:
             with self.assertRaises(RuntimeError):manage.update()
             rollback.assert_called_once_with(self.root/'backups'/'one')
     def test_rollback_keeps_live_database_and_uses_live_project_paths(self):

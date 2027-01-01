@@ -180,6 +180,7 @@ def public(row):
     if row['state']=='preview':
         result['remaining']=max(0,120-(time.time()-row['created']))
     result.update({k:p[k] for k in ('source','middle','destination')})
+    result['attempted'] = bool(row['attempted'])
     result['exchange'] = p.get('exchange','Binance')
     for key in ('amount','expected','minimum','fee','reserve','middle_reserve','topup','retained'):
         if key in p: result[key] = bnb(p[key])
@@ -290,6 +291,10 @@ def confirm(ident):
         if row['state']!='preview': return public(row)
         assert_idle(c)
         if time.time()-row['created']>120: raise ValueError('Расчёт старше 2 минут. Рассчитайте заново.')
+        from archive_gate import live_wallet
+        live_wallet(c,row,p)
+        if row['raw'] or row['hash'] or row['attempted'] or row['step'] or json.loads(row['hashes']):
+            raise ValueError('Расчёт уже содержит признаки отправки. Требуется сверка.')
         if json.loads(row['plan']) != p or settings() != cfg:
             raise ValueError('Настройки или маршрут изменились. Рассчитайте заново.')
         c.execute("UPDATE swaps SET state='running',raw=?,hash=?,updated=? WHERE id=?",(raw,txhash,time.time(),ident))
@@ -321,6 +326,9 @@ def tick():
     try:
         call=wd.node(p['url'])
         if not row['raw']:
+            if (row['attempted'] or row['hash'] or row['kind']!='usdt' or row['step']<=0
+                    or row['step']>=len(p['steps']) or len(json.loads(row['hashes']))!=row['step']):
+                raise ValueError('Не подтверждена история этапов. Нужна ручная сверка без новой подписи.')
             cfg=settings()
             raw,txhash=signed_step(row,p,cfg,call)
             with db() as c:
@@ -331,6 +339,8 @@ def tick():
                 if settings()!=cfg: return
                 update(c,ident,raw=raw,hash=txhash,attempted=0,error=None)
             return True
+        from archive_gate import validate_signed
+        validate_signed(row['raw'],row['hash'])
         call,receipt,_=wd.receipt_node(p,row['hash'])
         if receipt=='waiting': return
         if receipt is not None:
