@@ -1,9 +1,7 @@
 """One Linux volume shared by web, worker and archive. No network I/O in SQLite transactions."""
 from contextlib import contextmanager
 import fcntl
-import json
 import os
-import time
 
 
 class Busy(Exception):
@@ -64,6 +62,8 @@ def assert_idle(c):
         columns = {r[1] for r in c.execute('PRAGMA table_info('+table+')')}
         flags = [k for k in ('hash','raw','hash1','hash2','raw1','raw2','attempted','attempted1','attempted2')
                  if k in columns]
+        if 'hashes' in columns:
+            danger += " OR (state='preview' AND COALESCE(hashes,'[]')!='[]')"
         if flags:
             checks = [('COALESCE('+k+',0)!=0' if k.startswith('attempted') else k+' IS NOT NULL') for k in flags]
             danger += " OR (state='preview' AND ("+' OR '.join(checks)+'))'

@@ -158,3 +158,39 @@ class OnlineArchive(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(copy)) as restored:
             self.assertEqual(restored.execute('PRAGMA integrity_check').fetchone()[0],'ok')
             self.assertEqual(restored.execute('SELECT * FROM sample').fetchall(),[(42,)])
+
+    def test_authenticated_api_lock_and_read_only_status(self):
+        fixture=base.MonitorTests()
+        fixture.setUp()
+        with gate.gate(base.mod.DATA,True):
+            self.assertEqual(fixture.client.get('/healthz').status_code,200)
+            for url in ('withdrawals/job/confirm','swaps/job/confirm',
+                        'binance/job/buy','exchanges/gate/job/withdraw',
+                        'exchanges/bybit/job/confirm','usdt-withdrawals/binance/job/confirm'):
+                self.assertEqual(fixture.post(url,{}).status_code,409,url)
+
+    def test_two_host_runners(self):
+        import fcntl
+        with (self.root/'runner.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            with patch.object(host,'cycle') as cycle,patch.object(host.os,'chdir'),patch.object(host.os,'umask'),patch.object(sys,'argv',['runner','run']):
+                self.assertEqual(host.main(),0)
+                cycle.assert_not_called()
+
+    def test_vm_restart_after_uncommitted_archive_write(self):
+        path=self.root/'crash.db'
+        with contextlib.closing(sqlite3.connect(path)) as c:
+            c.execute('PRAGMA journal_mode=WAL')
+            c.execute('CREATE TABLE wallets(id INTEGER PRIMARY KEY)')
+            c.execute('INSERT INTO wallets VALUES(1)')
+            c.commit()
+        code="""import os,sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+c.execute('BEGIN IMMEDIATE')
+c.execute('DELETE FROM wallets')
+os._exit(10)
+"""
+        self.assertEqual(subprocess.run([sys.executable,'-c',code,str(path)]).returncode,10)
+        with contextlib.closing(sqlite3.connect(path)) as c:
+            self.assertEqual(c.execute('PRAGMA integrity_check').fetchone()[0],'ok')
+            self.assertEqual(c.execute('SELECT * FROM wallets').fetchall(),[(1,)])

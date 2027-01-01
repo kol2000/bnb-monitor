@@ -48,10 +48,14 @@ def eligible(status, evidence):
         return False
 
 
+class ConfigurationError(RemoteError):
+    pass
+
+
 def prepare():
     cfg = settings()
     if not cfg['sheets_enabled'] or cfg['sheets_tab'] != move.SOURCE:
-        raise RemoteError('Автоархив: требуется синхронизация листа bnb кошельки.')
+        raise ConfigurationError('Автоархив: требуется синхронизация листа bnb кошельки.')
     with lock():
         # A lost response is reconciled before any new scan or move.
         if JOURNAL.exists():
@@ -206,6 +210,9 @@ if __name__ == '__main__':
             guarded_apply()
         else:
             raise ValueError('Use prepare or guarded')
+    except ConfigurationError as exc:
+        print(str(exc), flush=True)
+        raise SystemExit(13)
     except BudgetPause as exc:
         print(str(exc), flush=True)
         raise SystemExit(12)

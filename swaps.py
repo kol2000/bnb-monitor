@@ -179,6 +179,8 @@ def public(row):
     result = {k:row[k] for k in ('id','wallet_id','kind','state','created','updated','step','hash','error')}
     if row['state']=='preview':
         result['remaining']=max(0,120-(time.time()-row['created']))
+        if row['raw'] or row['hash'] or row['attempted'] or row['step'] or json.loads(row['hashes']):
+            result.update(state='blocked',error='Противоречивое состояние расчёта. Нужна ручная сверка.')
     result.update({k:p[k] for k in ('source','middle','destination')})
     result['attempted'] = bool(row['attempted'])
     result['exchange'] = p.get('exchange','Binance')

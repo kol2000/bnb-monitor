@@ -158,3 +158,21 @@ $('transfer-reopen').onclick=()=>{
 };
 
 restoreTransfer();
+async function reconcileHiddenTransfer(){
+ const s=transferSession;
+ if(!s?.plan||s.phase!=='tracking'||s.polling||$('transfer-dialog').open||['done','failed','cancelled'].includes(s.result?.state))return;
+ s.polling=true;
+ try{
+  const p=await transferCall(s.base+'/'+s.plan.id);
+  if(s!==transferSession)return;
+  if(p.state==='preview'){
+   if(p.remaining===0)resetPreview(s,'Расчёт истёк. Сервер не принял подтверждение.');
+   else $('transfer-reopen').textContent='Сверяем подтверждение…';
+  }else renderTransferStatus(s,p);
+ }catch{
+  if(s===transferSession)$('transfer-reopen').textContent='Нет связи · проверим статус повторно';
+ }finally{
+  s.polling=false;
+  if(s===transferSession&&s.phase==='tracking'&&$('transfer-dialog').open)pollTransfer(s);
+ }
+}

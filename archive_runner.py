@@ -80,6 +80,8 @@ def guarded(state):
                 for line in proc.stdout:
                     print(line.rstrip(),flush=True)
             result = proc.wait()
+        if stage=='lock' and result==0 and line:
+            raise RuntimeError('Unexpected archive response')
         if result in (11,12):
             return 11
         if result:
@@ -117,7 +119,7 @@ def cycle(state):
     elif code == 12:
         return 0  # CU pause is not a successful retry
     elif code:
-        return failed(state,'prepare')
+        return failed(state,'prepare',code==13)
     save({'failures':0,'last_ok':time.time()})
     return 0
 

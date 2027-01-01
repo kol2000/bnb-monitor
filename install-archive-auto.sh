@@ -29,6 +29,4 @@ Unit=bnb-archive-auto.service
 WantedBy=timers.target
 EOF
 systemctl daemon-reload
-systemctl enable --now bnb-archive-auto.timer
-systemctl start --no-block bnb-archive-auto.service
-echo 'Автоархив включён. Журнал: journalctl -u bnb-archive-auto.service -n 30 --no-pager'
+echo 'Файлы установлены. Состояние таймера не изменено. Запуск требует отдельного разрешения.'

@@ -395,10 +395,4 @@ def main(*, allow_empty=False):
 
 
 if __name__=='__main__':
-    try:
-        from archive_gate import gate
-        with gate(DATA, exclusive=True):
-            main()
-    except Exception as e:
-        print('ОСТАНОВЛЕНО:',str(e) if isinstance(e,RemoteError) else type(e).__name__,flush=True)
-        raise SystemExit(1)
+    raise SystemExit('Исторический пакет отключён. Используйте защищённый запуск автоархива.')

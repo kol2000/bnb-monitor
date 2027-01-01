@@ -243,6 +243,8 @@ def public(row):
     result['attempted'] = bool(row['attempted2' if row['state']=='pending2' else 'attempted1'])
     if row['state']=='preview':
         result['remaining'] = max(0,180-(time.time()-row['created']))
+        if any(row[k] for k in ('raw1','raw2','attempted1','attempted2','hash1','hash2')):
+            result.update(state='blocked',error='Противоречивое состояние расчёта. Нужна ручная сверка.')
     result['legs'] = p.get('legs', 2)
     result['exchange'] = p.get('exchange', exchange_label(p['destination']))
     for key in ('source', 'middle', 'destination'):
