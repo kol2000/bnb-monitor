@@ -1,0 +1,27 @@
+name: Offline archive regression
+on:
+  push:
+    branches: ['fix/online-archive-recovery-20270102']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t local-monitor-test .
+      - name: Python offline suite
+        run: |
+          git archive HEAD | docker run --rm -i --network none --tmpfs /tmp:rw,mode=1777 -w /tmp local-monitor-test sh -ec '
+            mkdir src && cd src && tar xf -
+            export DATA_DIR=/tmp/isolated
+            mkdir "$DATA_DIR"
+            python -m compileall -q .
+            python -m unittest discover -s tests'
+      - name: JS offline suite
+        if: always()
+        run: |
+          git archive HEAD | docker run --rm -i --network none -w /tmp/src node:22-slim sh -ec 'tar xf -; for t in tests/test*.js; do node "$t"; done'

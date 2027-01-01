@@ -10,7 +10,7 @@ if __name__ == '__main__' and sys.argv[1:] == ['prepare']:
     from archive_budget import paused_before_import
     if paused_before_import(os.environ.get('DATA_DIR','/data')):
         print('Пауза автоархива: на новую партию пока не хватает CU.', flush=True)
-        raise SystemExit(0)
+        raise SystemExit(12)
 
 import archive_approved as move
 import archive_preview as preview
@@ -48,10 +48,14 @@ def eligible(status, evidence):
         return False
 
 
+class ConfigurationError(RemoteError):
+    pass
+
+
 def prepare():
     cfg = settings()
     if not cfg['sheets_enabled'] or cfg['sheets_tab'] != move.SOURCE:
-        raise RemoteError('Автоархив: требуется синхронизация листа bnb кошельки.')
+        raise ConfigurationError('Автоархив: требуется синхронизация листа bnb кошельки.')
     with lock():
         # A lost response is reconciled before any new scan or move.
         if JOURNAL.exists():
@@ -154,7 +158,7 @@ def advance_checkpoint(row, status, evidence):
 
 
 def apply():
-    # Host has stopped web/worker; main rechecks every selected wallet and idle state.
+    # The calling guard owns the exclusive finance and Sheets lock.
     move.JOURNAL = JOURNAL
     if JOURNAL.exists():
         move.APPROVED = {}
@@ -177,19 +181,41 @@ def apply():
     print('Автоархив: партия завершена.', flush=True)
 
 
+def guarded_apply():
+    from archive_gate import gate, assert_idle, Busy
+    try:
+        with gate(DATA, exclusive=True):
+            with db() as c:
+                assert_idle(c)
+            if not (PLAN.exists() or JOURNAL.exists()):
+                return
+            # The host must verify its encrypted snapshot before allowing a move.
+            print('ARCHIVE_READY_V2', flush=True)
+            if sys.stdin.readline().strip() != 'VERIFIED':
+                raise RemoteError('Нет подтверждения резервной копии. Перенос отменён.')
+            with db() as c:
+                assert_idle(c)
+            apply()
+    except Busy:
+        raise SystemExit(11)
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     preview.RPC_GUARD = guard
     try:
         if sys.argv[1:] == ['prepare']:
             raise SystemExit(prepare())
-        if sys.argv[1:] == ['apply']:
-            apply()
+        if sys.argv[1:] == ['guarded']:
+            guarded_apply()
         else:
-            raise ValueError('Use prepare or apply')
+            raise ValueError('Use prepare or guarded')
+    except ConfigurationError as exc:
+        print(str(exc), flush=True)
+        raise SystemExit(13)
     except BudgetPause as exc:
         print(str(exc), flush=True)
-        raise SystemExit(0)
+        raise SystemExit(12)
     except Exception as exc:
         print('Автоархив остановлен:', str(exc) if isinstance(exc, RemoteError) else type(exc).__name__, flush=True)
         raise SystemExit(1)

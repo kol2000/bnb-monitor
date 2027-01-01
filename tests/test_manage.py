@@ -52,7 +52,7 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):manage.update()
             self.assertFalse(any('pull' in call.args[0] for call in run.call_args_list))
     def test_failed_update_rolls_back(self):
-        with patch.object(manage,'run',return_value=''),patch.object(manage,'backup',return_value=self.root/'backups'/'one'),patch.object(manage,'compose',side_effect=RuntimeError('build error')),patch.object(manage,'rollback') as rollback:
+        with patch.object(manage,'run',return_value=''),patch.object(manage,'backup',return_value=self.root/'backups'/'one'),patch.object(manage,'verify_backup'),patch.object(manage,'compose',side_effect=RuntimeError('build error')),patch.object(manage,'rollback') as rollback:
             with self.assertRaises(RuntimeError):manage.update()
             rollback.assert_called_once_with(self.root/'backups'/'one')
     def test_rollback_keeps_live_database_and_uses_live_project_paths(self):
@@ -79,3 +79,16 @@ class DeploymentTests(unittest.TestCase):
             manage.run(['docker','compose','ps'])
             self.assertNotIn('user',command.call_args.kwargs)
 
+
+    def test_online_backup_never_stops_writers(self):
+        with patch.object(manage,'run',side_effect=self.fake):
+            folder=manage.backup(online=True)
+        self.assertTrue(json.loads((folder/'manifest.json').read_text())['online'])
+        self.assertFalse(any('stop' in cmd or 'start' in cmd for cmd in self.commands))
+        self.assertTrue(any(manage.ONLINE_SNAPSHOT in cmd for cmd in self.commands))
+
+    def test_git_failure_precedes_even_cold_stop(self):
+        with patch.object(manage,'run',side_effect=RuntimeError('ownership')) as run:
+            with self.assertRaises(RuntimeError):manage.backup()
+        self.assertEqual(run.call_count,1)
+        self.assertEqual(run.call_args.args[0],['git','rev-parse','HEAD'])

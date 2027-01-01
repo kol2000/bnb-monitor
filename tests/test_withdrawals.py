@@ -111,6 +111,47 @@ class WithdrawTests(unittest.TestCase):
         self.assertNotIn('raw1', wd.public(row))
         self.assertNotIn('url', wd.public(row))
 
+    def test_reopen_database_and_repeat_http_confirmation(self):
+        p = wd.preview(self.wid)
+        app.init_db()
+        wd.tick()
+        self.assertFalse(self.rpc.sent)
+        client = app.app.test_client()
+        with client.session_transaction() as session:
+            session['auth']=True
+            session['csrf']='offline'
+        url='/api/withdrawals/'+p['id']+'/confirm'
+        for i in range(2):
+            reply=client.post(url,json={},headers={'X-CSRF-Token':'offline'})
+            self.assertEqual(reply.status_code,200)
+            if not i: original=reply.get_json()['hash1']
+            self.assertEqual(reply.get_json()['hash1'],original)
+        self.assertFalse(self.rpc.sent)
+
+    def test_restart_after_lost_first_ack_before_second_leg(self):
+        row=self.ready()
+        self.rpc.fail_ack=True
+        wd.tick()
+        self.rpc.fail_ack=False
+        self.receipt(row['hash1'])
+        self.rpc.final=100
+        app.init_db(); wd.tick()
+        self.assertEqual(self.row(row['id'])['state'],'pending2')
+        self.rpc.balances[MIDDLE]+=int(json.loads(row['plan'])['value1'])
+        app.init_db(); wd.tick()
+        self.receipt(row['hash2'])
+        app.init_db(); wd.tick(); wd.tick()
+        self.assertEqual(self.rpc.sent,[row['raw1'],row['raw2']])
+        self.assertEqual(self.row(row['id'])['state'],'done')
+
+    def test_missing_hash_is_not_permission_to_send(self):
+        row=self.ready()
+        with app.db() as c:
+            c.execute('UPDATE withdrawals SET attempted1=1,hash1=NULL WHERE id=?',(row['id'],))
+        wd.tick()
+        self.assertFalse(self.rpc.sent)
+        self.assertEqual(self.row(row['id'])['state'],'blocked')
+
     def test_lost_ack_rebroadcasts_identical_transaction(self):
         row = self.ready()
         self.rpc.fail_ack = True

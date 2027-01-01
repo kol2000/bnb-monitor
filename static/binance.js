@@ -64,7 +64,7 @@ $('binance-jobs').onclick=e=>{
  }
  if(b.dataset.binanceResolve){
   const id=b.dataset.binanceResolve;
-  const withdrawalId=window.prompt('Введите ID завершённого РУЧНОГО вывода из истории Binance (не хеш Tx). Доступны только выводы за последние 7 дней.');
+  const withdrawalId=await showAppDialog('Введите ID завершённого РУЧНОГО вывода из истории Binance (не хеш Tx). Доступны только выводы за последние 7 дней.',{input:true,title:'ID ручного вывода Binance',confirmLabel:'Продолжить'});
   if(withdrawalId===null)return;
   if(!/^[0-9a-fA-F]{32}$/.test(withdrawalId.trim()))throw new Error('Неверный ID вывода Binance (32 символа).');
   if(!await uiConfirm('ВНИМАНИЕ: исходная заявка может всё ещё обрабатываться биржей.\n\nПрограмма проверит историю Binance, ручной вывод и нулевой баланс BNB, но не может гарантировать отсутствие позднего исполнения исходной заявки.\n\nЗакрыть зависшую операцию без повторной отправки?'))return;

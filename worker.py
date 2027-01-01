@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import errno
+from archive_gate import sheet_job
 import sqlite3
 from decimal import Decimal, InvalidOperation
 import signal
@@ -518,8 +519,8 @@ def run():
                     sync_request = c.execute("SELECT value FROM status WHERE key='sheets_requested'").fetchone()
                 if cfg['sheets_enabled'] and (time.time() >= next_sync or (sync_request and sync_request['value'] == 'true')):
                     stage = 'Импорт кошельков из Google Таблицы'
-                    sync_once()
-                    next_sync = time.time() + cfg['sheets_interval']
+                    synced = sheet_job(DATA, sync_once)
+                    next_sync = time.time() + (cfg['sheets_interval'] if synced else 10)
                     heartbeat()
                 stage = 'Чтение очереди проверки балансов'
                 with db() as c:
@@ -530,7 +531,7 @@ def run():
                     check_once()
                     if not stop.is_set():
                         stage = 'Запись балансов в Google Таблицу'
-                        export_balances(cycle_started)
+                        sheet_job(DATA, export_balances, cycle_started)
                     next_check = time.time() + settings()['interval']
             except Exception as exc:
                 try:

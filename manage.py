@@ -18,8 +18,10 @@ BACKUPS = ROOT / 'backups'
 def run(args, capture=False):
     options = {}
     # Docker needs root; git must retain the invoking user's ownership and credentials.
-    if args[0] == 'git' and os.geteuid() == 0 and os.environ.get('SUDO_USER') not in (None, 'root'):
-        user = pwd.getpwnam(os.environ['SUDO_USER'])
+    if args[0] == 'git' and os.geteuid() == 0:
+        invoking = os.environ.get('SUDO_USER')
+        user = (pwd.getpwnam(invoking) if invoking not in (None,'root','')
+                else pwd.getpwuid(ROOT.stat().st_uid))
         options = dict(user=user.pw_uid, group=user.pw_gid,
                        extra_groups=os.getgrouplist(user.pw_name, user.pw_gid),
                        env=dict(os.environ, HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name))
@@ -59,8 +61,42 @@ def checksum(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def backup():
+ONLINE_SNAPSHOT = """
+import os, tarfile, sqlite3, tempfile, time
+from pathlib import Path
+from contextlib import closing
+os.umask(0o077)
+root = Path('/source')
+with tempfile.TemporaryDirectory() as work:
+    snapshot = Path(work)/'monitor.db'
+    deadline = time.monotonic()+120
+    def progress(status, left, total):
+        if time.monotonic() > deadline:
+            raise TimeoutError('SQLite snapshot timeout')
+    with closing(sqlite3.connect('file:/source/monitor.db?mode=ro', uri=True)) as src:
+        with closing(sqlite3.connect(snapshot)) as dst:
+            src.backup(dst, pages=256, progress=progress, sleep=0.1)
+            if dst.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+                raise RuntimeError('Invalid SQLite snapshot')
+    def include(info):
+        if not (info.isfile() or info.isdir()):
+            raise RuntimeError('Unexpected volume entry')
+        return info
+    with tarfile.open('/backup/data.tar.gz','w:gz') as archive:
+        for path in sorted(root.iterdir()):
+            if path.name in ('monitor.db','monitor.db-shm','monitor.db-wal','monitor.db-journal',
+                             'heartbeat','worker.lock','archive-finance.lock','archive-verification.lock'):
+                continue
+            archive.add(path,arcname='data/'+path.name,filter=include)
+        archive.add(snapshot,arcname='data/monitor.db')
+"""
+
+
+def backup(online=False):
     os.umask(0o077)
+    commit = run(['git','rev-parse','HEAD'],True).strip()
+    if not commit:
+        raise RuntimeError('Не удалось определить версию Git.')
     BACKUPS.mkdir(mode=0o700, exist_ok=True)
     name = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+os.urandom(3).hex()
     folder = BACKUPS / name
@@ -93,12 +129,13 @@ def backup():
         raise RuntimeError('Проверьте backup-encryption.key: 32 байта, права 600.')
     stopped = False
     try:
-        stopped = True
-        compose('stop','web','worker')
+        if not online:
+            stopped = True
+            compose('stop','web','worker')
         run(['docker','run','--rm','--user','0','--network','none','--entrypoint','python',
              '--mount',f'type=volume,src={volume},dst=/source,readonly',
              '--mount',f'type=bind,src={folder},dst=/backup',image,'-c',
-             "import os,tarfile; os.umask(0o077); "
+             ONLINE_SNAPSHOT if online else "import os,tarfile; os.umask(0o077); "
              "t=tarfile.open('/backup/data.tar.gz','w:gz'); t.add('/source',arcname='data'); t.close()"])
         run(['docker','run','--rm','--user','0','--network','none','--entrypoint','python',
              '--mount',f'type=bind,src={key},dst=/backup-encryption.key,readonly',
@@ -106,12 +143,15 @@ def backup():
              '--mount',f'type=bind,src={folder},dst=/backup', image,
              '/backup_crypto.py','encrypt','/backup-encryption.key','/backup'])
         digest = checksum(folder/'data.tar.gz.enc')
-        manifest = {'created':time.time(),'commit':run(['git','rev-parse','HEAD'],True).strip(),
+        manifest = {'created':time.time(),'commit':commit,'online':online,
                     'image':image,'tag':tag,'volume':volume,'sha256':digest,
                     'encrypted':True, 'env_sha256':checksum(folder/'.env.enc')}
         (folder/'manifest.json').write_text(json.dumps(manifest,indent=2))
         (folder/'manifest.json').chmod(0o600)
     finally:
+        if online:
+            for name in ('.env','data.tar.gz'):
+                (folder/name).unlink(missing_ok=True)
         if stopped and running:
             compose('start',*running)
     publish_backup_report(backup_report(folder, manifest))
@@ -202,6 +242,7 @@ def update():
     if dirty:
         raise RuntimeError('Есть локальные изменения отслеживаемых файлов. Сохраните их перед обновлением.')
     saved = backup()
+    verify_backup(saved)
     try:
         run(['git','pull','--ff-only'])
         compose('build','web')
@@ -216,7 +257,7 @@ def update():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['backup','update','rollback','verify-backup'])
+    parser.add_argument('action',choices=['backup','online-backup','update','rollback','verify-backup'])
     parser.add_argument('folder',nargs='?')
     args=parser.parse_args()
     os.umask(0o077)
@@ -225,6 +266,7 @@ def main():
             if not args.folder: parser.error('Для rollback укажите backups/имя-копии')
             rollback(args.folder)
         elif args.action=='verify-backup': verify_backup(args.folder)
+        elif args.action=='online-backup': verify_backup(backup(online=True))
         elif args.action=='backup': backup()
         else: update()
     except Exception as exc:

@@ -680,6 +680,8 @@ def request_check():
 
 
 
+import archive_gate
+archive_gate.register(app, DATA)
 operations.install(app)
 swaps.install(app)
 withdrawals.install(app)
